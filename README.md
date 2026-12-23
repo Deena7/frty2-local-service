@@ -34,7 +34,7 @@ From the project directory:
 docker compose up -d --build
 ```
 
-Compose builds the image and starts the service in the background on port 8000. The container runs as UID 10001, has a 128 MiB memory limit and a 0.5 CPU limit, and uses an init process to manage signals and child processes.
+Compose builds the image and starts the service in the background on port 8000. Uvicorn is the container's main process (PID 1) because the Dockerfile uses an exec-form `CMD` and Compose does not insert an init process. The container runs as UID 10001, has a 128 MiB memory limit, and has a 0.5 CPU limit.
 
 ## Stop
 
@@ -49,6 +49,8 @@ curl -i http://localhost:8000/
 curl -i http://localhost:8000/health
 docker compose ps
 docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q app)"
+docker exec "$(docker compose ps -q app)" cat /proc/1/comm
+docker exec "$(docker compose ps -q app)" cat /proc/1/cmdline
 docker compose logs app
 ```
 
@@ -71,7 +73,24 @@ The TestClient tests exercise the ASGI application directly without starting a s
 
 Compose runs the container health check every 30 seconds. It makes a local request to `/health`, with a 3 second timeout and up to 3 retries after a 5 second startup grace period. Docker records the result as `starting`, `healthy`, or `unhealthy` and exposes it through `docker compose ps` and `docker inspect`.
 
-The health check reports status; it does not itself restart an unhealthy container. `restart: unless-stopped` asks Docker to restart the container when its main process exits unexpectedly, and also restarts it after a Docker daemon restart unless an operator stopped it. A process that stays alive while returning failing health checks is not automatically restarted by this policy.
+The health check reports status; it does not itself restart an unhealthy container. `restart: unless-stopped` asks Docker to restart the container when its main process exits unexpectedly, and also restarts it after a Docker daemon restart unless an operator stopped it. A process that stays alive while returning failing health checks is not automatically restarted by this policy. Since Uvicorn is PID 1, an unexpected Uvicorn exit ends the container and allows this restart policy to act.
+
+To demonstrate automatic process recovery, first record the ID and restart count, then kill the container's main process:
+
+```sh
+container_id="$(docker compose ps -q app)"
+docker inspect --format 'ID={{.Id}} RestartCount={{.RestartCount}}' "$container_id"
+docker kill "$container_id"
+```
+
+Wait for Docker to restart it, without running `docker compose up` in between. Then inspect the same ID and an increased restart count, check health, and make an HTTP request:
+
+```sh
+docker inspect --format 'ID={{.Id}} RestartCount={{.RestartCount}} Health={{.State.Health.Status}}' "$container_id"
+curl -i http://localhost:8000/health
+```
+
+Recovery is verified only when the restart count has increased and the service responds again. A `docker kill` test terminates the container's main process and is intended for this recovery demonstration.
 
 ## Troubleshooting
 
